@@ -1,0 +1,207 @@
+function [guides, subswarm_best_positions, subswarm_best_fitness, best_attractive] = A_Wind_getSubswarmGuides(particles,K, fitness)
+    % 获取每个粒子的引导粒子和子种群最优信息
+    % 输入:
+    %   particles - N×dim矩阵，粒子位置
+    %   fitness - N×1向量，粒子适应度值（越小越好）
+    % 输出:
+    %   guides - N×dim矩阵，每个粒子的引导位置
+    %   subswarm_best_positions - 子种群最优位置数组
+    %   subswarm_best_fitness - 子种群最优适应度数组
+
+    % 1. 进行自适应子种群划分
+    [subswarms, best_attractive] = adaptiveSwarmPartition(particles, fitness);
+    
+    num_particles = size(particles, 1);
+    dim = size(particles, 2);
+    
+    % 2. 初始化输出变量
+    guides = zeros(num_particles, dim);
+    subswarm_best_positions = cell(length(subswarms), 1);
+    subswarm_best_fitness = zeros(length(subswarms), 1);
+    
+    % 3. 计算每个子种群的最优粒子
+    for i = 1:length(subswarms)
+        swarm_indices = subswarms{i};
+        swarm_fitness = fitness(swarm_indices);
+        
+        % 找到当前子种群的最优粒子
+        [min_fitness, min_idx] = min(swarm_fitness);
+        best_particle_idx = swarm_indices(min_idx);
+        best_position = particles(best_particle_idx, :);
+        
+        % 存储子种群最优信息
+        subswarm_best_positions{i} = best_position;
+        subswarm_best_fitness(i) = min_fitness;
+        
+        % 为子种群中的所有粒子设置引导位置
+        for j = 1:length(swarm_indices)
+            particle_idx = swarm_indices(j);
+            guides(particle_idx, :) = best_position;
+        end
+    end
+    
+    % 将子种群最优信息转换为矩阵形式（方便使用）
+    if ~isempty(subswarm_best_positions)
+        subswarm_best_positions = cell2mat(subswarm_best_positions);
+    end
+end
+
+function [subswarms, best_attractive] = adaptiveSwarmPartition(particles, K, fitness)
+    % 自适应子种群划分算法
+    % 输入:
+    %   particles - N×dim矩阵，N个粒子在dim维空间中的位置
+    %   fitness - N×1向量，每个粒子的适应度值(越小越好)
+    % 输出:
+    %   subswarms - 细胞数组，每个元素是一个子种群的粒子索引
+    %   best_attractive - 各粒子的最佳吸引粒子位置
+
+    N = size(particles, 1);
+    subswarms = {};
+    remaining_particles = 1:N;  % 初始所有粒子都未分配
+    max_swarm_size = ceil(0.2 * N); % 子种群最大大小
+    
+    % 预先定义变量
+    best_fitness = [];
+    worst_fitness = [];
+    
+    dif_matrix=zeros(sizepop,sizepop);
+    norm_dist=zeros(sizepop,sizepop);
+    % 计算差异度矩阵
+    for i=1:sizepop
+        dif_matrix(i,:) = cal_dif(K,particles,i);
+        norm_dist(i,:) = (dif_matrix(i,:) - min(dif_matrix(i,:))) / (max(dif_matrix(i,:)) - min(dif_matrix(i,:)));
+    end
+    
+    % 计算每个粒子的最佳吸引力个体
+    attraction_matrix = zeros(N);
+    
+    norm_fitness = (fitness - min(fitness)) / (max(fitness) - min(fitness));
+    
+    for i = 1:N
+        for j = 1:N
+            if i ~= j
+                % 吸引力 = 0.8*标准化距离 + 0.2*(1-标准化适应度)
+                attraction_matrix(i,j) = 0.8 * norm_dist(i,j) + 0.2 * norm_fitness(j);
+            else
+                attraction_matrix(i,j) = Inf;  % 避免粒子选择自己
+            end
+        end
+    end
+    
+    % 找出每个粒子的最佳吸引力个体
+    [~, best_attractive_particle] = min(attraction_matrix, [], 2);
+    
+    % 子种群划分主循环
+    while ~isempty(remaining_particles)
+        % 步骤1：找出当前剩余粒子中的全局最优粒子
+        [~, global_best_idx] = min(fitness(remaining_particles));
+        global_best_in_remaining = remaining_particles(global_best_idx);
+        
+        % 步骤2：创建新子种群
+        new_subswarm = [];
+        current_front = global_best_in_remaining;
+        
+        % 步骤3：递归查找受吸引粒子
+        while ~isempty(current_front) && length(new_subswarm) < max_swarm_size
+            % 将当前边界粒子加入子种群
+            new_subswarm = [new_subswarm, current_front];
+            
+            % 找出所有未被划分且最佳吸引力粒子在当前子种群中的粒子
+            next_front = [];
+            for i = 1:length(remaining_particles)
+                particle = remaining_particles(i);
+                if ismember(best_attractive_particle(particle), new_subswarm) && ...
+                   ~ismember(particle, new_subswarm) && ...
+                   length(new_subswarm) < max_swarm_size
+                    next_front = [next_front, particle];
+                end
+            end
+            
+            current_front = next_front;
+        end
+        
+        % 只有找到新粒子才创建子种群
+        if ~isempty(new_subswarm)
+            subswarms{end+1} = new_subswarm;
+            
+            % 计算当前子种群的最优和最差适应度
+            swarm_fitness = fitness(new_subswarm);
+            best_fitness(end+1) = min(swarm_fitness);
+            worst_fitness(end+1) = max(swarm_fitness);
+            
+            % 从剩余粒子中移除
+            remaining_particles = setdiff(remaining_particles, new_subswarm);
+            
+            % 步骤4：检查是否需要合并子种群
+            if length(subswarms) > 1
+                % 计算当前子种群与其他子种群最优解的距离
+                dist = zeros(length(subswarms)-1, 1);
+                current_best_pos = particles(subswarms{end}(1), :);
+                
+                for i = 1:length(subswarms)-1
+                    other_best_pos(i,:) = particles(subswarms{i}(1), :);
+                    Ktp{i}=K{subswarms{i}(1)};
+                end
+                Ktp{}
+                pos=[other_best_pos;current_best_pos];
+                
+                dist = cal_dif(Ktp,pos,size(pos,1));
+                
+                % 找出最近的子种群
+                [~, k] = min(dist);
+                
+                % 检查合并条件：当前子种群最优解比最近子种群的最差解差
+                if best_fitness(end) > worst_fitness(k)
+                    % 合并两个子种群
+                    subswarms{k} = [subswarms{k}, subswarms{end}];
+                    
+                    % 更新合并后子种群的适应度信息
+                    merged_fitness = [fitness(subswarms{k})];
+                    best_fitness(k) = min(merged_fitness);
+                    worst_fitness(k) = max(merged_fitness);
+                    
+                    % 删除被合并的子种群
+                    subswarms(end) = [];
+                    best_fitness(end) = [];
+                    worst_fitness(end) = [];
+                end
+            end
+        else
+            % 如果没有粒子被吸引，停止划分
+            break;
+        end
+    end
+    
+    
+    
+    % 返回每个粒子的最佳吸引粒子位置
+    best_attractive = particles(best_attractive_particle, :);
+end
+
+
+  %% 差异度计算
+function  dif_matrix = cal_dif(K,pop,i)
+    sizepop=size(pop,1);
+    FJ=size(pop,2)/2;
+    dif_matrix=zeros(1,sizepop);
+        dif1=zeros(1,sizepop);%拓扑差异度
+        dp=zeros(1,sizepop);  %变电站位置差异
+        for j=1:sizepop
+            if j==i
+                dif_matrix(j)=nan;
+            else
+
+            for p=1:FJ+1
+                for q=p:FJ+1
+                    if (K{i}(p,q)*K{j}(p,q)==0)&&(K{i}(p,q)+K{j}(p,q)>0)
+                        dif1(j)=dif1(j)+1;%风机排布差异
+                        %if K{i}(p,q)~=K{j}(p,q)
+                        %    dif2(j)=dif2(j)+1;%电缆选型差异
+                        %end
+                    end
+                end
+            end
+            dp(j)=sqrt((pop(i,FJ+1)-pop(j,FJ+1))^2+(pop(i,FJ+2)-pop(j,FJ+2))^2);
+            end 
+        end
+end
